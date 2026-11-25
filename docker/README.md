@@ -34,6 +34,10 @@ esqlabsR 5.7.0; both configurations produce identical fold errors.
   commands require git history to verify results).
 - All commands are run from the **repository root**.
 
+> [!NOTE]
+> The workflow has only been tested on Windows. The macOS and Linux instructions
+> below are provided but have not yet been verified.
+
 ## Quick start
 
 ### Windows

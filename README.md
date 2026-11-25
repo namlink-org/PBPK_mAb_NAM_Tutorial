@@ -69,6 +69,10 @@ manual software installation is needed.
 
 **Prerequisites:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running) and Git.
 
+> [!NOTE]
+> The workflow has only been tested on Windows. The macOS and Linux commands
+> below are provided but have not yet been verified.
+
 ```bash
 git clone https://github.com/namlink-org/PBPK_mAb_NAM_Tutorial.git
 cd PBPK_mAb_NAM_Tutorial
