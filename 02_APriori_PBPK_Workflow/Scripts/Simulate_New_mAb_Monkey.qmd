@@ -1,0 +1,392 @@
+---
+title: "New mAb: monkey IV dose simulations"
+author: "NAMLink"
+params:
+  molecule: "Test-mab-1"
+  doses_mg_kg: "0.3, 1, 3, 10"
+  molecular_weight_g_mol: 0
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+editor: source
+---
+
+<style>
+.cell-output-display { overflow-x: auto; }
+table { font-size: 0.92rem; }
+img { max-width: 100%; height: auto; }
+</style>
+
+# Purpose
+
+This template simulates a new mAb in the monkey at single IV bolus doses and
+plots the predicted plasma concentration-time profiles. It produces
+**predictions only**: no observed data are read and no fold errors are
+calculated. For a retrospective evaluation against observed PK data, add the
+molecule to the data files and run the full a priori workflow (Stages 1-5).
+
+The script is stand-alone. It does not use or overwrite the generated workbooks
+under `02_APriori_PBPK_Workflow/Configurations/`.
+
+## How to use it
+
+1. Add the molecule's six mechanistic inputs to the `Included` sheet of
+   `00_Data/Monkey/Parameters.xlsx` (one row per parameter, same layout as the
+   existing molecules). The target must be one of `PD-1`, `PD-L1`, `VEGFA`,
+   `IL-6R` or `TNFA`.
+2. Render from this folder (`02_APriori_PBPK_Workflow/Scripts`), setting the
+   parameters. Rendering from another folder can make Quarto fail while
+   embedding resources.
+
+```bash
+quarto render Simulate_New_mAb_Monkey.qmd -P molecule:Test-mab-1 \
+  -P "doses_mg_kg:0.3, 1, 3, 10" -P molecular_weight_g_mol:146000 \
+  --output Test-mab-1_Monkey_Simulations.html
+```
+
+| Parameter | Meaning |
+|---|---|
+| `molecule` | Drug name exactly as written in `Parameters.xlsx` |
+| `doses_mg_kg` | Comma-separated IV doses in mg/kg |
+| `molecular_weight_g_mol` | Molecular weight in g/mol; `0` keeps the model default (145,000 g/mol) |
+
+Outputs are written to `outputs/<molecule>/`: the simulated profiles (CSV) and
+the plot (PNG). The rendered HTML report is written next to this script; move
+it into `outputs/<molecule>/` to keep everything together.
+
+# 1. Set up
+
+```{r}
+#| label: setup
+
+find_project_root <- function(start = getwd()) {
+  current <- normalizePath(start, winslash = "/", mustWork = TRUE)
+  repeat {
+    required <- file.path(
+      current, c("00_Data", "01_Models", "02_APriori_PBPK_Workflow")
+    )
+    if (all(dir.exists(required))) return(current)
+    parent <- dirname(current)
+    if (identical(parent, current)) stop("Project root not found.")
+    current <- parent
+  }
+}
+
+if (utils::compareVersion(as.character(packageVersion("ospsuite")), "13.0.0") >= 0) {
+  stop("ospsuite 13 is not supported; install ospsuite 12.4.x.")
+}
+
+library(ospsuite)
+library(dplyr)
+library(ggplot2)
+library(openxlsx)
+library(knitr)
+
+MOLECULE <- trimws(params$molecule)
+DOSES_MG_KG <- as.numeric(trimws(strsplit(as.character(params$doses_mg_kg), ",")[[1]]))
+MW_OVERRIDE <- as.numeric(params$molecular_weight_g_mol)
+
+if (!nzchar(MOLECULE)) stop("Set the 'molecule' parameter.")
+if (length(DOSES_MG_KG) == 0 || any(!is.finite(DOSES_MG_KG)) || any(DOSES_MG_KG <= 0)) {
+  stop("'doses_mg_kg' must be a comma-separated list of positive numbers.")
+}
+if (!is.finite(MW_OVERRIDE) || MW_OVERRIDE < 0) {
+  stop("'molecular_weight_g_mol' must be 0 (model default) or a positive number.")
+}
+
+PROJECT_ROOT <- find_project_root()
+PARAMETER_FILE <- file.path(PROJECT_ROOT, "00_Data", "Monkey", "Parameters.xlsx")
+OUTPUT_DIR <- file.path(PROJECT_ROOT, "outputs", MOLECULE)
+dir.create(OUTPUT_DIR, showWarnings = FALSE, recursive = TRUE)
+stopifnot(file.exists(PARAMETER_FILE))
+
+# Same target-to-model mapping as 01_Setup_Configurations.qmd (monkey rows).
+target_model_files <- c(
+  "PD-L1" = "AntiPDL1.pkml",
+  "PD-1"  = "AntiPD1.pkml",
+  "VEGFA" = "AntiVEGFA.pkml",
+  "IL-6R" = "AntiIL6R.pkml",
+  "TNFA"  = "AntiTNFA.pkml"
+)
+
+data.frame(
+  Setting = c("Molecule", "Doses (mg/kg)", "Molecular weight"),
+  Value = c(
+    MOLECULE,
+    paste(DOSES_MG_KG, collapse = ", "),
+    if (MW_OVERRIDE > 0) paste(format(MW_OVERRIDE, big.mark = ","), "g/mol")
+    else "Model default"
+  )
+) |>
+  kable(caption = "Render parameters")
+```
+
+# 2. Read the molecule's parameters
+
+Values are read from the workbook rather than typed into the script. The script
+stops if the molecule is missing, its target has no monkey model, or any of the
+six parameters is missing, duplicated, non-numeric or in an unexpected unit.
+
+```{r}
+#| label: read-parameters
+
+raw <- read.xlsx(PARAMETER_FILE, sheet = "Included", check.names = FALSE)
+names(raw)[1:7] <- c(
+  "Drug.Name", "Target.Name", "Parameter.Name", "Value", "Unit", "Source", "Method"
+)
+
+molecule_rows <- raw |>
+  mutate(across(c(Drug.Name, Target.Name, Parameter.Name, Unit), trimws)) |>
+  filter(Drug.Name == MOLECULE) |>
+  mutate(Value = suppressWarnings(as.numeric(Value)))
+
+if (nrow(molecule_rows) == 0) {
+  stop("'", MOLECULE, "' not found in the Included sheet of ", basename(PARAMETER_FILE), ".")
+}
+TARGET <- unique(molecule_rows$Target.Name)
+if (length(TARGET) != 1) {
+  stop("'", MOLECULE, "' has more than one target name: ", paste(TARGET, collapse = ", "))
+}
+if (!TARGET %in% names(target_model_files)) {
+  stop("No monkey model for target '", TARGET, "'. Supported targets: ",
+       paste(names(target_model_files), collapse = ", "),
+       ". A new target needs a new PKML built in PK-Sim/MoBi.")
+}
+MODEL_FILE <- file.path(
+  PROJECT_ROOT, "01_Models", "PKML_Files_Monkey", "PKML_Files_Monkey",
+  target_model_files[[TARGET]]
+)
+stopifnot(file.exists(MODEL_FILE))
+
+# Container paths and units follow 01_Setup_Configurations.qmd.
+parameter_map <- tibble::tribble(
+  ~Parameter.Name,                 ~Container,                ~Workbook_unit, ~Model_unit,
+  "Kd (FcRn) in endosomal space",  "mAb",                     "uM",           "µmol/l",
+  "Kd",                            "mAb-Target-InVitro",      "uM",           "µmol/l",
+  "koff",                          "mAb-Target-InVitro",      "1/min",        "1/min",
+  "kint",                          "Complex Internalization", "1/h",          "1/h",
+  "kdeg",                          "Target degradation",      "1/h",          "1/h",
+  "Reference concentration",       "Target",                  "nM",           "nmol/l"
+)
+
+counts <- count(molecule_rows, Parameter.Name)
+bad <- parameter_map$Parameter.Name[
+  !parameter_map$Parameter.Name %in% counts$Parameter.Name[counts$n == 1]
+]
+if (length(bad) > 0) {
+  stop("Need exactly one value for: ", paste(bad, collapse = ", "),
+       ". Parameter names must match the workbook exactly.")
+}
+
+parameters <- parameter_map |>
+  left_join(molecule_rows, by = "Parameter.Name") |>
+  mutate(Path = paste(Container, Parameter.Name, sep = "|"))
+
+if (any(!is.finite(parameters$Value))) stop("Non-numeric parameter value found.")
+wrong_unit <- parameters$Unit != parameters$Workbook_unit
+if (any(wrong_unit)) {
+  stop("Unexpected unit for: ",
+       paste0(parameters$Parameter.Name[wrong_unit], " (", parameters$Unit[wrong_unit],
+              ", expected ", parameters$Workbook_unit[wrong_unit], ")", collapse = "; "))
+}
+
+parameters |>
+  select(Parameter = Parameter.Name, Path, Value, Unit = Model_unit, Source) |>
+  kable(caption = paste0(MOLECULE, " (", TARGET, ") parameters applied to ",
+                         basename(MODEL_FILE)))
+```
+
+# 3. Load the model and apply parameters
+
+The output grid matches the a priori workflow: every 5 minutes for the first
+12 hours, then every 6 hours to day 120. The monkey PKML application is an IV
+bolus; only `DosePerBodyWeight` is changed between scenarios.
+
+```{r}
+#| label: load-model
+
+simulation <- loadSimulation(MODEL_FILE, loadFromCache = FALSE)
+
+setParameterValuesByPath(
+  parameterPaths = parameters$Path,
+  values = parameters$Value,
+  simulation = simulation,
+  units = parameters$Model_unit
+)
+
+if (MW_OVERRIDE > 0) {
+  setParameterValuesByPath("mAb|Molecular weight", MW_OVERRIDE, simulation,
+                           units = "g/mol")
+}
+
+# Confirm the values now in the model.
+applied <- vapply(seq_len(nrow(parameters)), function(i) {
+  par <- getParameter(parameters$Path[i], simulation)
+  toUnit(par, par$value, parameters$Model_unit[i])
+}, numeric(1))
+if (!isTRUE(all.equal(applied, parameters$Value, tolerance = 1e-8))) {
+  stop("A parameter value was not applied as expected.")
+}
+
+clearOutputIntervals(simulation)
+addOutputInterval(simulation, startTime = 0, endTime = 12 * 60,
+                  resolution = 1 / 5)            # points per min
+addOutputInterval(simulation, startTime = 12 * 60, endTime = 2880 * 60,
+                  resolution = 1 / (6 * 60))     # points per min
+
+OUTPUT_PATH <- "Organism|PeripheralVenousBlood|mAb|Plasma (Peripheral Venous Blood)"
+clearOutputs(simulation)
+addOutputs(OUTPUT_PATH, simulation)
+
+DOSE_PATH <- "Events|IV_Bolus|Application_1|ProtocolSchemaItem|DosePerBodyWeight"
+molecular_weight <- toUnit(
+  ospDimensions$`Molecular weight`, simulation$molWeightFor("mAb"), "g/mol"
+)
+body_weight <- getParameter("Organism|Weight", simulation)
+
+data.frame(
+  Item = c("Model", "Body weight", "mAb molecular weight", "Administration",
+           "Doses"),
+  Value = c(basename(MODEL_FILE),
+            paste(signif(body_weight$value, 4), body_weight$unit),
+            paste(format(molecular_weight, big.mark = ","), "g/mol",
+                  if (MW_OVERRIDE > 0) "(set by user)" else "(model default)"),
+            "Single IV bolus at t = 0",
+            paste(paste(DOSES_MG_KG, collapse = ", "), "mg/kg"))
+) |>
+  kable(caption = "Simulation set-up")
+```
+
+# 4. Run the dose scenarios
+
+Concentrations are converted from µmol/L to µg/mL with the molecular weight
+the model uses, which is also the value used to convert the mg/kg dose into an
+amount.
+
+```{r}
+#| label: run
+
+run_options <- SimulationRunOptions$new()
+run_options$checkForNegativeValues <- FALSE
+
+simulated <- bind_rows(lapply(DOSES_MG_KG, function(dose) {
+  setParameterValuesByPath(DOSE_PATH, dose, simulation, units = "mg/kg")
+  results <- runSimulations(simulation, simulationRunOptions = run_options)[[1]]
+  values <- getOutputValues(results, quantitiesOrPaths = OUTPUT_PATH)$data
+  conc_umol_l <- values[[OUTPUT_PATH]]
+  data.frame(
+    Molecule = MOLECULE,
+    Target = TARGET,
+    Species = "Monkey",
+    Dose_mg_kg = dose,
+    Time_h = values$Time / 60,
+    Concentration_umol_L = conc_umol_l,
+    Concentration_ug_mL = conc_umol_l * molecular_weight / 1000
+  )
+}))
+
+if (any(!is.finite(simulated$Concentration_ug_mL))) {
+  stop("Simulation returned non-finite concentrations.")
+}
+
+csv_file <- file.path(OUTPUT_DIR, paste0(MOLECULE, "_Monkey_simulations.csv"))
+write.csv(simulated, csv_file, row.names = FALSE)
+
+simulated |>
+  count(Dose_mg_kg, name = "Time points") |>
+  kable(caption = paste("Saved to", file.path("outputs", MOLECULE, basename(csv_file))))
+```
+
+# 5. Plot the predicted profiles
+
+```{r}
+#| label: plot
+#| fig-width: 10
+#| fig-height: 4.5
+
+dose_labels <- paste(DOSES_MG_KG, "mg/kg")
+
+# The t = 0 point is the pre-dose value (0 µg/mL); drop it so the log-scale
+# panel is not pulled down to zero.
+plot_data <- simulated |>
+  filter(Time_h > 0, Time_h <= 28 * 24) |>
+  mutate(Time_d = Time_h / 24,
+         Dose = factor(paste(Dose_mg_kg, "mg/kg"), levels = dose_labels))
+
+base_plot <- ggplot(plot_data, aes(Time_d, Concentration_ug_mL, colour = Dose)) +
+  geom_line(linewidth = 0.9) +
+  scale_x_continuous(breaks = seq(0, 28, 7)) +
+  labs(x = "Time after dose (days)", y = "Plasma concentration (µg/mL)",
+       colour = "IV dose") +
+  theme_bw(base_size = 12) +
+  theme(legend.position = "bottom")
+
+linear_plot <- base_plot + ggtitle("Linear scale")
+log_plot <- base_plot +
+  scale_y_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+  annotation_logticks(sides = "l") +
+  ggtitle("Log scale")
+
+plot_title <- paste0(MOLECULE, " (", TARGET, "): predicted monkey plasma PK, 0-28 days")
+if (requireNamespace("patchwork", quietly = TRUE)) {
+  combined <- patchwork::wrap_plots(linear_plot, log_plot, nrow = 1, guides = "collect") +
+    patchwork::plot_annotation(title = plot_title) &
+    theme(legend.position = "bottom")
+} else {
+  combined <- log_plot + ggtitle(plot_title)
+}
+
+png_file <- file.path(OUTPUT_DIR, paste0(MOLECULE, "_Monkey_profiles.png"))
+ggsave(png_file, combined, width = 10, height = 4.5, dpi = 200)
+combined
+```
+
+The CSV contains the full 120-day profiles; the plot shows the first 28 days.
+
+# 6. Summary of the simulated exposure
+
+Cmax and AUC are computed on the simulated grid (linear trapezoids, 0-28 days).
+They are descriptive model outputs only.
+
+```{r}
+#| label: summary
+
+simulated |>
+  filter(Time_h <= 28 * 24) |>
+  group_by(Dose_mg_kg) |>
+  arrange(Time_h, .by_group = TRUE) |>
+  summarise(
+    `Cmax (µg/mL)` = max(Concentration_ug_mL),
+    `C day 28 (µg/mL)` = Concentration_ug_mL[which.max(Time_h)],
+    `AUC0-28d (µg·day/mL)` = sum(diff(Time_h / 24) *
+      (head(Concentration_ug_mL, -1) + tail(Concentration_ug_mL, -1)) / 2),
+    .groups = "drop"
+  ) |>
+  mutate(`Dose-normalised AUC0-28d` = `AUC0-28d (µg·day/mL)` / Dose_mg_kg) |>
+  rename(`Dose (mg/kg)` = Dose_mg_kg) |>
+  kable(digits = 3, caption = "Simulated exposure by dose")
+```
+
+If the dose-normalised AUC is roughly constant across doses, the simulated PK
+is close to dose-proportional over this range; a dose-normalised AUC that rises
+with dose would indicate target-mediated (non-linear) clearance at the lower
+doses.
+
+```{r}
+#| label: cleanup
+#| include: false
+clearMemory()
+```
+
+## R session information
+
+```{r}
+#| label: session-info
+sessionInfo()
+```

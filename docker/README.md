@@ -164,8 +164,8 @@ git checkout -- .
 
 ## AI assistant integration
 
-`skills/pbpk-apriori/SKILL.md` provides a machine-readable description of the available
+`.claude/skills/pbpk-apriori/SKILL.md` provides a machine-readable description of the available
 commands and the rules governing their use, formatted for AI coding assistants that support
 agent skills. An assistant configured with this skill will invoke the Docker runner rather
-than generating its own simulation code. See [`skills/pbpk-apriori/README.md`](../skills/pbpk-apriori/README.md)
+than generating its own simulation code. See [`.claude/skills/pbpk-apriori/README.md`](../.claude/skills/pbpk-apriori/README.md)
 for integration instructions.

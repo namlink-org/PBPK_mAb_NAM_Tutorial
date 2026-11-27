@@ -142,7 +142,7 @@ endpoint. The study-design results are summarised under
 | Read the results without installing anything | The rendered HTML reports in each `Scripts/` folder |
 | Reproduce the a priori results with one command | [Docker](docker/README.md), ends with `MATCH` |
 | Inspect or edit the models | PK-Sim/MoBi projects in [`01_Models`](01_Models/README.qmd) |
-| Query the results or run the pipeline from an AI assistant | The [MCP server](mcp/README.md) (`.mcp.json` at the repository root) or the [agent skill](skills/pbpk-apriori/README.md) |
+| Query the results or run the pipeline from an AI assistant | The [MCP server](mcp/README.md) (`.mcp.json` at the repository root) or the [agent skill](.claude/skills/pbpk-apriori/README.md) |
 
 ---
 
@@ -732,7 +732,81 @@ and lists the added mAb separately, because it has no published values to
 compare with. Its predictions and fold errors appear in the Stage 3 report and
 the fold-error table.
 
-### Appropriate uses of an LLM
+### How to use the workflow for another mAb using Claude?
+
+[Claude Code](https://claude.com/claude-code) can make the input edits, run the
+simulations and render the reports for a new mAb, while the modeler supplies
+and checks every scientific value. The repository includes an agent skill
+(`.claude/skills/pbpk-apriori/`) that Claude Code loads automatically, so it
+already knows the file schemas, parameter names, PKML paths and the rules below.
+
+**Before you start**
+
+- Clone the repository with `git clone` (not a ZIP download) and install
+  [Git](https://git-scm.com/).
+- For simulations outside Docker: R 4.5 or later, ospsuite 12.4.x (not 13),
+  esqlabsR, ggplot2, openxlsx and Quarto (see
+  [Software and installation](#software-and-installation)). For the full a priori
+  workflow, Docker Desktop is enough.
+- The mAb's target must be one of the five modeled targets (`PD-1`, `PD-L1`,
+  `VEGFA`, `IL-6R`, `TNFA`). A new target needs a new PKML built in PK-Sim/MoBi
+  first (see `01_Models/README.qmd`).
+- Collect the six mechanistic inputs from primary sources, with citation and
+  assay method, and the molecular weight.
+
+**Step 1. Add the parameters.** Open the repository folder in Claude Code and
+send a prompt such as the one below, replacing everything in `<...>`. The
+parameter names must match the workbook exactly.
+
+```text
+Create a git branch called <molecule>. On that branch I explicitly authorize these edits:
+in the "Included" sheet of 00_Data/Monkey/Parameters.xlsx add drug name "<molecule>",
+target name "<PD-1 | PD-L1 | VEGFA | IL-6R | TNFA>", Source "<citation>", Analytical
+Method "<assay>", with these values:
+Kd (FcRn) in endosomal space = <value> uM
+Kd = <value> uM
+koff = <value> 1/min
+kint = <value> 1/h
+Reference concentration = <value> nM
+kdeg = <value> 1/h
+Commit the change.
+```
+
+**Step 2. Simulate monkey doses.** The template
+`02_APriori_PBPK_Workflow/Scripts/Simulate_New_mAb_Monkey.qmd` reads the new
+rows, maps the target to its monkey PKML, simulates single IV bolus doses and
+plots the profiles. Ask Claude:
+
+```text
+Render Simulate_New_mAb_Monkey.qmd for <molecule> at <doses> mg/kg with a molecular
+weight of <MW> g/mol, save the report with the outputs, and commit them on the branch.
+```
+
+or render it yourself from `02_APriori_PBPK_Workflow/Scripts`:
+
+```bash
+quarto render Simulate_New_mAb_Monkey.qmd -P molecule:<molecule> \
+  -P "doses_mg_kg:0.3, 1, 3, 10" -P molecular_weight_g_mol:<MW> \
+  --output <molecule>_Monkey_Simulations.html
+```
+
+The CSV of simulated profiles and the plot are written to `outputs/<molecule>/`.
+The script stops with an explicit message if the molecule, a parameter, a unit
+or the target model is missing. These are **predictions only**; no observed data
+are used.
+
+**Step 3 (optional). Evaluate against observed data.** To obtain fold errors,
+also add the molecule's observed PK rows to `00_Data/Monkey/mAb_data.csv` (and,
+for human predictions, rows to `00_Data/Human/mAb_data_human.csv` and
+`Parameters_human.xlsx`), then ask Claude to run the Docker `apriori` command
+(Stages 1-5). The new mAb appears in the Stage 3 report and the fold-error
+table, listed separately from the eight published mAbs.
+
+The optional MCP server ([`mcp/README.md`](mcp/README.md)) is not needed for
+these steps. It is useful for running the Docker pipeline and querying fold
+errors or study-design results as structured data.
+
+**Appropriate uses of an LLM**
 
 A large language model can accelerate the adaptation while the modeler retains
 scientific control. Useful tasks include:

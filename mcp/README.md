@@ -10,7 +10,7 @@ workflow programmatically:
 
 Both expose the same 7 tools and read the same repository data.
 
-Unlike `skills/pbpk-apriori/SKILL.md`, which provides written instructions the assistant
+Unlike `.claude/skills/pbpk-apriori/SKILL.md`, which provides written instructions the assistant
 reads and follows, the MCP server exposes **executable tools**: the assistant calls them
 directly and receives structured, typed JSON back.
 
@@ -237,14 +237,14 @@ send `client_secret=` (empty). Tokens expire after one hour regardless.
 Both files cover the same repository. They are designed to be used together or
 independently depending on which AI assistant is in use.
 
-| | `skills/pbpk-apriori/SKILL.md` | `mcp/server.py` |
+| | `.claude/skills/pbpk-apriori/SKILL.md` | `mcp/server.py` |
 |---|---|---|
 | Mechanism | Instruction file read by the assistant | Executable tools called by the assistant |
 | Integration | Read by clients that support agent skills | `.mcp.json` (see above) |
 | Run workflow | Assistant runs a shell command manually | `run_docker_command("apriori")` |
 | Query results | Assistant reads and parses CSV text | `get_fold_errors()` returns typed JSON |
 | Study design | Assistant reads raw CSV text | `query_study_design()` with filters |
-| Compatibility | See `skills/pbpk-apriori/README.md` | Any MCP-compatible assistant |
+| Compatibility | See `.claude/skills/pbpk-apriori/README.md` | Any MCP-compatible assistant |
 
 ---
 

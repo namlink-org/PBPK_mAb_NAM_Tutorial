@@ -8,7 +8,7 @@ through the containerised Docker environment, without generating simulation code
 
 `SKILL.md` is a plain-text instruction file in the open Agent Skills format. It specifies
 the Docker commands available in this repository, the rules the assistant must observe
-(derived from the repository README section "Appropriate uses of an LLM"), and the
+(derived from the repository README section "How to use the workflow for another mAb using Claude?"), and the
 criteria for reporting a run as successful or failed. An assistant configured with this
 skill drives the fixed, tested runner rather than writing independent R or shell code,
 which preserves reproducibility.
@@ -46,14 +46,14 @@ successful result unless the runner outputs `MATCH`.
 ## Prerequisites
 
 Docker Desktop must be installed and running before any skill command can be executed.
-Refer to [`README.md`](../../README.md) for environment setup and platform-specific
+Refer to [`README.md`](../../../README.md) for environment setup and platform-specific
 instructions.
 
 ## Integration
 
 ### Assistants that support skills
 
-Assistants that discover `skills/` directories load the skill automatically when the
+Assistants that discover `.claude/skills/` directories (such as Claude Code) load the skill automatically when the
 repository is the working directory. No additional configuration is required; the skill
 is available under the name `pbpk-apriori`. Requests to run the workflow, reproduce the
 results, or verify fold errors will invoke the skill.
