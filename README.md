@@ -451,90 +451,29 @@ project from a subfolder, but the folder names `00_Data`, `01_Models`,
 4. Use the supplied PKML files for direct reproduction. Follow the manual
    `01_Models` tutorial first only when the models themselves must be rebuilt.
 
-### Stage 1: Build the a priori simulation configurations
+### Commands
 
 ```powershell
+# A priori workflow (Stages 1-3; 4 and 5 are optional)
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\01_Setup_Configurations.qmd"
-```
-
-Validates the data and PKML paths, sets administration durations from the route
-labels, and regenerates `Applications.xlsx`, `ModelParameters.xlsx` and
-`Scenarios.xlsx` under `Configurations/`. Monkey IV doses are 1-minute boluses;
-human infusions are 30, 60 or 120 minutes. An unrecognized IV label stops the
-script.
-
-### Stage 2: Run the a priori monkey and human simulations
-
-```powershell
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\02_Run_Sims.qmd"
-```
-
-Runs every monkey and human dose scenario and saves the results to a timestamped
-folder under `SimsOutputs/SimulationResults/`, recorded in
-`SimsOutputs/latest_simulation_run.txt` for the later stages.
-
-### Stage 3: Evaluate the a priori predictions
-
-```powershell
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\03_Process_Sims_Outputs.qmd"
-```
-
-Compares the latest run with the observed data and writes an HTML report with
-observed-versus-predicted plots, Cmax, AUC and clearance, fold errors and
-two-fold accuracy. Clearance is evaluated only when AUCinf extrapolation is
-20% or less.
-
-### Optional Stage 4: Run the local sensitivity analysis
-
-```powershell
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\04_LocalSensitivityAnalysis.qmd"
-```
-
-Changes target reference concentration, `kint` and `kdeg` one at a time to 0.1×
-and 10× and reports the effect on predicted clearance. Requires Stages 1 and 2.
-
-### Optional Stage 5: Create the supplementary fold-error tornado plot
-
-```powershell
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\05_Supplementary_Fold_Error_Tornado_Plot.qmd"
-```
 
-Builds the tornado plot and its source table from the Stage 3 report, without
-re-simulating.
-
-### Stage 6: Prepare study-design inputs
-
-```powershell
+# Study-design reanalysis (Stages 6-8; Stage 7 takes several hours)
 quarto render ".\03_Study_Simulations\Scripts\Step1_Prepare_Study_Design_Inputs.qmd"
-```
-
-Prepares the inputs for two truth models: uncalibrated Golimumab and calibrated
-Nivolumab (FcRn `Kd` = 0.39 µmol/L). For each 30% or 60% CV scenario, 100
-replicates each draw FcRn `Kd`, target `Kd`, `koff`, `kint` and `kdeg`, shared by
-50 monkeys that differ in body weight and target reference concentration.
-
-### Stage 7: Run the checkpointed truth simulations
-
-```powershell
 quarto render ".\03_Study_Simulations\Scripts\Step2_Run_Study_Design_Simulations.qmd"
-```
-
-Simulates 0.1, 1, 3, 10 and 30 mg/kg for every replicate: 100,000 profiles in
-200 checkpoints. This takes several hours; an interrupted render reuses valid
-checkpoints. Set `STUDY_DESIGN_FORCE_RERUN=true` only for a full recomputation.
-
-### Stage 8: Post-process endpoints and candidate designs
-
-```powershell
 quarto render ".\03_Study_Simulations\Scripts\Step3_Postprocess_Study_Design_Results.qmd"
 ```
 
-Calculates AUC0-28d, Cmax and terminal clearance and tests designs with 2, 3 or
-5 dose groups and 2, 3 or 6 monkeys per group. The primary fold error compares
-each sparse study mean with the matching dense-profile mean; a secondary output
-compares it with the nominal typical subject. Results are written to
-`03_Study_Simulations/SimsOutputs/Step3_Results/`. The 0.5- to 2-fold interval
-is a tutorial criterion, not a universal decision threshold.
+Stages 1-3 build the configurations, run the monkey and human simulations, and
+report fold errors against the observed data. Stages 4 and 5 add the local
+sensitivity analysis and the tornado plot. Stages 6-8 simulate 100,000 virtual
+monkey profiles for Golimumab and calibrated Nivolumab and score candidate study
+designs; their results are already committed, and an interrupted Stage 7 reuses
+its checkpoints. Each script's HTML report describes its inputs, outputs and
+checks.
 
 ---
 
