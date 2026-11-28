@@ -457,23 +457,11 @@ project from a subfolder, but the folder names `00_Data`, `01_Models`,
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\01_Setup_Configurations.qmd"
 ```
 
-This step validates the prepared data and PKML paths, resolves administration
-durations, and writes:
-
-- `Configurations/Applications.xlsx`;
-- `Configurations/ModelParameters.xlsx`;
-- `Configurations/Scenarios.xlsx`;
-- updated repository-relative paths in `ProjectConfiguration.xlsx`.
-
-It deliberately replaces the three generated configuration workbooks. The
-supplied `Individuals.xlsx` and `Populations.xlsx` remain inputs to later
-steps.
-
-Administration durations are derived from the route labels in the prepared
-data. Monkey IV and IV-bolus records use a one-minute bolus approximation;
-adalimumab and pembrolizumab human infusions use 30 minutes; human routes
-explicitly labeled as one- or two-hour infusions use 60 or 120 minutes. The
-script stops rather than inventing a duration for an unrecognized IV label.
+Validates the data and PKML paths, sets administration durations from the route
+labels, and regenerates `Applications.xlsx`, `ModelParameters.xlsx` and
+`Scenarios.xlsx` under `Configurations/`. Monkey IV doses are 1-minute boluses;
+human infusions are 30, 60 or 120 minutes. An unrecognized IV label stops the
+script.
 
 ### Stage 2: Run the a priori monkey and human simulations
 
@@ -481,12 +469,9 @@ script stops rather than inventing a duration for an unrecognized IV label.
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\02_Run_Sims.qmd"
 ```
 
-This step loads the compiled PKML models, applies the configured parameters,
-and runs every monkey and human dose scenario. It writes scenario-level CSV and
-PKML files to a timestamped folder under
-`02_APriori_PBPK_Workflow/SimsOutputs/SimulationResults/` and records the
-selected folder in `SimsOutputs/latest_simulation_run.txt`. Downstream scripts
-use this manifest rather than guessing which run to process.
+Runs every monkey and human dose scenario and saves the results to a timestamped
+folder under `SimsOutputs/SimulationResults/`, recorded in
+`SimsOutputs/latest_simulation_run.txt` for the later stages.
 
 ### Stage 3: Evaluate the a priori predictions
 
@@ -494,20 +479,10 @@ use this manifest rather than guessing which run to process.
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\03_Process_Sims_Outputs.qmd"
 ```
 
-This step loads the run named by `latest_simulation_run.txt` and then introduces
-the observed concentration data for evaluation. It produces a self-contained
-HTML report containing:
-
-- observed-versus-predicted concentration-time plots;
-- Cmax, AUC0-tlast, AUCinf, and clearance calculations;
-- predicted/observed fold errors and two-fold accuracy summaries;
-- AUCinf extrapolation diagnostics;
-- complete scenario- and profile-level result tables;
-- the R session information.
-
-Observed and predicted AUC0-tlast are evaluated on matched observed sampling
-times. Clearance is treated as evaluable only when the extrapolated fraction of
-the observed AUCinf is no greater than 20%.
+Compares the latest run with the observed data and writes an HTML report with
+observed-versus-predicted plots, Cmax, AUC and clearance, fold errors and
+two-fold accuracy. Clearance is evaluated only when AUCinf extrapolation is
+20% or less.
 
 ### Optional Stage 4: Run the local sensitivity analysis
 
@@ -515,11 +490,8 @@ the observed AUCinf is no greater than 20%.
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\04_LocalSensitivityAnalysis.qmd"
 ```
 
-This optional analysis changes target reference concentration, `kint`, and
-`kdeg` one at a time to 0.1 or 10 times the a priori value and evaluates the
-effect on predicted clearance. It is a local one-way sensitivity analysis, not
-parameter fitting or a global uncertainty analysis. It requires Stages 1 and 2;
-Stage 3 is not a prerequisite.
+Changes target reference concentration, `kint` and `kdeg` one at a time to 0.1×
+and 10× and reports the effect on predicted clearance. Requires Stages 1 and 2.
 
 ### Optional Stage 5: Create the supplementary fold-error tornado plot
 
@@ -527,10 +499,8 @@ Stage 3 is not a prerequisite.
 quarto render ".\02_APriori_PBPK_Workflow\Scripts\05_Supplementary_Fold_Error_Tornado_Plot.qmd"
 ```
 
-This script reads the complete scenario-level table embedded in
-`03_Process_Sims_Outputs.html`. It does not rerun simulations or recalculate PK
-endpoints. It writes the plot and its source table under
-`02_APriori_PBPK_Workflow/SimsOutputs/Figures/` and `Tables/`.
+Builds the tornado plot and its source table from the Stage 3 report, without
+re-simulating.
 
 ### Stage 6: Prepare study-design inputs
 
@@ -538,26 +508,10 @@ endpoints. It writes the plot and its source table under
 quarto render ".\03_Study_Simulations\Scripts\Step1_Prepare_Study_Design_Inputs.qmd"
 ```
 
-Step 1 does not run concentration-time simulations. It creates the reviewed,
-reproducible input record for two truth models:
-
-- nominal, uncalibrated Golimumab; and
-- calibrated Nivolumab, using the a priori Anti-PD1 model structure with FcRn
-  `Kd` set to 0.39 micromol/L. No uncalibrated Nivolumab arm is included.
-
-For each molecule and each 30% or 60% coefficient-of-variation scenario, one
-draw of FcRn `Kd`, target `Kd`, `koff`, `kint`, and `kdeg` defines one replicate.
-Those five values are shared by all 50 monkeys and all doses in that replicate.
-Body weight and target reference concentration vary between monkeys; target
-reference concentration is not also included in the replicate-level draw.
-Endogenous IgG and FcRn abundance/function are fixed between monkeys.
-
-The full-scale configuration uses 100 replicates per molecule and variability
-scenario, 50 monkeys, and 10 replicates per simulation checkpoint. Step 1 saves
-only the consolidated R input object and the three downstream CSV files for
-parameter draws, body-weight population, and target population under
-`03_Study_Simulations/SimsOutputs/Step1_Inputs/`. Diagnostics remain in its
-self-contained HTML report.
+Prepares the inputs for two truth models: uncalibrated Golimumab and calibrated
+Nivolumab (FcRn `Kd` = 0.39 µmol/L). For each 30% or 60% CV scenario, 100
+replicates each draw FcRn `Kd`, target `Kd`, `koff`, `kint` and `kdeg`, shared by
+50 monkeys that differ in body weight and target reference concentration.
 
 ### Stage 7: Run the checkpointed truth simulations
 
@@ -565,20 +519,9 @@ self-contained HTML report.
 quarto render ".\03_Study_Simulations\Scripts\Step2_Run_Study_Design_Simulations.qmd"
 ```
 
-Step 2 crosses each replicate with the same 50-monkey population and simulates
-0.1, 1, 3, 10, and 30 mg/kg. This produces 100,000 population profiles before
-sparse sampling: 2 molecules x 2 variability scenarios x 100 replicates x 50
-monkeys x 5 doses. The profiles are divided among 200 independent checkpoints,
-each containing 10 replicates or 500 profiles at one molecule, variability
-scenario, and dose. A separate dense nominal typical-subject profile is also
-simulated for every molecule and dose.
-
-Validated checkpoints under
-`03_Study_Simulations/SimsOutputs/Step2_Simulations/Checkpoints/` are reused when
-the render is restarted. Set `STUDY_DESIGN_FORCE_RERUN=true` only for a
-deliberate complete recomputation. Checkpoint compatibility is tied to the
-saved Step 1 input checksum, so changed inputs cannot be silently mixed with an
-earlier run.
+Simulates 0.1, 1, 3, 10 and 30 mg/kg for every replicate: 100,000 profiles in
+200 checkpoints. This takes several hours; an interrupted render reuses valid
+checkpoints. Set `STUDY_DESIGN_FORCE_RERUN=true` only for a full recomputation.
 
 ### Stage 8: Post-process endpoints and candidate designs
 
@@ -586,114 +529,12 @@ earlier run.
 quarto render ".\03_Study_Simulations\Scripts\Step3_Postprocess_Study_Design_Results.qmd"
 ```
 
-Step 3 calculates AUC0-28d, Cmax, and terminal clearance on the dense and sparse
-grids. Candidate designs contain 2, 3, or 5 dose groups and 2, 3, or 6 distinct
-monkeys per dose group. The dose sets are 1 and 10 mg/kg; 0.1, 1, and 10 mg/kg;
-or all five doses. Monkeys are sampled without replacement within a dose group,
-independently between dose groups. Designs containing the same dose and group
-size share the same selected monkeys for that replicate, and the selected set
-is used for all three endpoints.
-
-The primary fold error compares each sparse study mean with the arithmetic mean
-of the evaluable replicate-matched dense individual endpoints for the same
-molecule, variability scenario, replicate, and dose. This is normally all 50
-monkeys. A profile that still has no concentration-time output after the Step 2
-batch and single-profile retries is excluded only from its matched dose cell;
-the other doses for that monkey remain eligible, and sparse sampling uses the
-same evaluable pool. A separate secondary output compares the sparse estimate
-with the fixed nominal typical-subject endpoint. The latter captures design
-error plus the shift of that replicate's truth from the nominal model, so it is
-not substituted for the primary design-performance metric. Tables, figures,
-the explicit failed-profile exclusion record, endpoint checkpoints, and the
-consolidated result object are written under
-`03_Study_Simulations/SimsOutputs/Step3_Results/`.
-
-The 0.5- to 2-fold interval is a prespecified tutorial criterion, not a
-universal decision threshold. Results are conditional on the truth models,
-input distributions, population, dose grid, sampling schedule, and endpoint
-rules used here.
-
-### Minimal reproduction command sequence
-
-With the supplied PKML models and prepared data, the core end-to-end analysis is:
-
-```powershell
-quarto render ".\02_APriori_PBPK_Workflow\Scripts\01_Setup_Configurations.qmd"
-quarto render ".\02_APriori_PBPK_Workflow\Scripts\02_Run_Sims.qmd"
-quarto render ".\02_APriori_PBPK_Workflow\Scripts\03_Process_Sims_Outputs.qmd"
-quarto render ".\03_Study_Simulations\Scripts\Step1_Prepare_Study_Design_Inputs.qmd"
-quarto render ".\03_Study_Simulations\Scripts\Step2_Run_Study_Design_Simulations.qmd"
-quarto render ".\03_Study_Simulations\Scripts\Step3_Postprocess_Study_Design_Results.qmd"
-```
-
-Add the two optional `02_APriori_PBPK_Workflow` scripts when reproducing the
-local-sensitivity and supplementary tornado-plot analyses.
-
-
----
-
-## Reproducibility and quality checks
-
-- Every Quarto file contains its own purpose, inputs, outputs, validation
-  checks, and interpretation notes; the reports embed figures and session
-  information.
-- The scripts locate the repository root instead of relying on a user-specific
-  working directory.
-- The a priori simulation step records the exact timestamped output folder in
-  `latest_simulation_run.txt`.
-- The study-simulation scripts use fixed seeds, record their settings, save the
-  required parameter-draw and population records, and checkpoint expensive
-  simulation and endpoint batches. Stored checksums prevent downstream steps
-  from accepting incompatible upstream artifacts.
-- The repository does not include an `renv` lockfile. Match the recorded
-  package versions when exact reproduction matters.
-- Review warnings, failed-profile logs, inventory tables, and package versions
-  before interpreting any result.
-
----
-
-## Troubleshooting
-
-### Project root not found
-
-Run Quarto from this repository or one of its subfolders and retain the four
-main numbered directory names. The scripts identify the project from those
-folders.
-
-### A generated workbook cannot be replaced
-
-Close the workbook in Excel and rerun Stage 1. The configuration script is
-expected to overwrite its generated files.
-
-### A downstream script cannot find a simulation run
-
-Run `02_APriori_PBPK_Workflow/Scripts/02_Run_Sims.qmd` successfully and confirm that
-`02_APriori_PBPK_Workflow/SimsOutputs/latest_simulation_run.txt` contains the
-name of an existing timestamped folder.
-
-### A PKML parameter or output path is missing
-
-Check that the intended target-specific PKML file was used and that entity
-names and paths match the six-input mapping above. If a PK-Sim or MoBi entity
-was renamed, update the matching R path deliberately.
-
-### The study-simulation render was interrupted
-
-If Step 2 was interrupted, rerender
-`Step2_Run_Study_Design_Simulations.qmd`; valid simulation checkpoints are
-reused. Do not delete its checkpoint directory unless a fresh run is intended.
-Use `STUDY_DESIGN_FORCE_RERUN=true` only for a deliberate complete simulation
-recomputation. If Step 3 was interrupted, rerender
-`Step3_Postprocess_Study_Design_Results.qmd`; valid endpoint checkpoints are
-reused. Use `STUDY_DESIGN_FORCE_POSTPROCESS=true` only when all endpoint
-checkpoints should be recalculated.
-
-### Package or runtime loading fails
-
-Confirm the R version, installed package versions, the Windows prerequisites
-for `rSharp`, and the system locale guidance in the official OSP package
-documentation. Run the small package-loading check before starting the full
-simulation workflow.
+Calculates AUC0-28d, Cmax and terminal clearance and tests designs with 2, 3 or
+5 dose groups and 2, 3 or 6 monkeys per group. The primary fold error compares
+each sparse study mean with the matching dense-profile mean; a secondary output
+compares it with the nominal typical subject. Results are written to
+`03_Study_Simulations/SimsOutputs/Step3_Results/`. The 0.5- to 2-fold interval
+is a tutorial criterion, not a universal decision threshold.
 
 ---
 
