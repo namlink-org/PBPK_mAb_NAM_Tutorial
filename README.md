@@ -586,6 +586,14 @@ The optional MCP server ([`mcp/README.md`](mcp/README.md)) is not needed for
 these steps. It is useful for running the Docker pipeline and querying fold
 errors or study-design results as structured data.
 
+**With the MCP server: a new mAb with your own PKML.** The MCP tool
+`add_molecule` covers Step 3 for any target, including one outside the five
+above, provided you supply the PKML for that target and species. It takes the
+PKML, the six mechanistic inputs and the observed-data CSV, checks them, and
+leaves the published workbooks unchanged; `remove_molecule` undoes it. Then run
+`apriori` and read the results with `get_fold_errors`. See
+[Adding a new antibody](mcp/README.md#adding-a-new-antibody).
+
 **Appropriate uses of an LLM**
 
 A large language model can accelerate the adaptation while the modeler retains

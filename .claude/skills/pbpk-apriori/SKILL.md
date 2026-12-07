@@ -575,7 +575,9 @@ retains scientific responsibility for every value and decision.
 6. **Map the target to its PKML.** Molecules are linked to a PKML through
    their `Target Name`. For one of the five existing targets nothing needs to
    change. For a new target, add one row per species to `target_model_files`
-   in `01_Setup_Configurations.qmd`. Then run `apriori` (Stages 1, 2, 3 and 5).
+   in `01_Setup_Configurations.qmd`, or use the MCP tool `add_molecule`, which
+   takes the user's PKML, parameters and observed data and needs no code
+   edit (steps 4-6 in one call; `remove_molecule` undoes it). Then run `apriori` (Stages 1, 2, 3 and 5).
    The comparison still checks the eight published mAbs and lists the new mAb
    separately, since it has no published values. Inspect the HTML report for
    warnings, missing-profile indicators, and AUCinf extrapolation fractions

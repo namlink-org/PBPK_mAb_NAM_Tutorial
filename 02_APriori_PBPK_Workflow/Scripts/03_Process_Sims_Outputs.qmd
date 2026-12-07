@@ -213,6 +213,19 @@ read_parameter_source <- function(path) {
     "Source", "Method"
   )
 
+  # Parameters for antibodies added by the user (mcp add_molecule) live in a
+  # CSV next to the workbook, so the published workbook stays unchanged.
+  added_path <- sub("[.]xlsx$", "_added.csv", path)
+  if (file.exists(added_path)) {
+    added <- utils::read.csv(added_path, stringsAsFactors = FALSE,
+                             check.names = FALSE, fileEncoding = "UTF-8-BOM")
+    names(added)[seq_len(7)] <- names(x)[seq_len(7)]
+    x <- dplyr::bind_rows(
+      dplyr::mutate(x[seq_len(7)], dplyr::across(dplyr::everything(), as.character)),
+      dplyr::mutate(added[seq_len(7)], dplyr::across(dplyr::everything(), as.character))
+    )
+  }
+
   x |>
     dplyr::transmute(
       Drug.Name = trimws(as.character(.data$Drug.Name)),

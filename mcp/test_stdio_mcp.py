@@ -42,7 +42,7 @@ async def main():
             init = await s.initialize()
             check(bool(init.instructions) and "Stages 6-8" in init.instructions, "server instructions reach the client")
             names = {t.name for t in (await s.list_tools()).tools}
-            check(len(names) == 7, f"7 tools listed: {sorted(names)}")
+            check(len(names) == 10, f"10 tools listed: {sorted(names)}")
 
             async def call(name, args):
                 return body(await s.call_tool(name, args))

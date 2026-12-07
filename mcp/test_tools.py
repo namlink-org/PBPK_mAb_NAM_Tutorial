@@ -5,7 +5,7 @@ Local test script for the NAMLink MCP server tools.
 Run from the repository root:
     python mcp/test_tools.py
 
-Tests all 7 tools directly (bypassing the MCP protocol) so you can
+Tests the read-only tools directly (bypassing the MCP protocol) so you can
 verify the logic before connecting an MCP client.
 
 run_docker_command is tested with 'versions' and 'help' only (seconds,

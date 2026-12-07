@@ -146,6 +146,19 @@ read_parameter_source <- function(path) {
     "Drug.Name", "Target.Name", "Parameter.Name", "Value", "Unit",
     "Source", "Method"
   )
+
+  # Parameters for antibodies added by the user (mcp add_molecule) live in a
+  # CSV next to the workbook, so the published workbook stays unchanged.
+  added_path <- sub("[.]xlsx$", "_added.csv", path)
+  if (file.exists(added_path)) {
+    added <- utils::read.csv(added_path, stringsAsFactors = FALSE,
+                             check.names = FALSE, fileEncoding = "UTF-8-BOM")
+    names(added)[seq_len(7)] <- names(x)[seq_len(7)]
+    x <- dplyr::bind_rows(
+      dplyr::mutate(x[seq_len(7)], dplyr::across(dplyr::everything(), as.character)),
+      dplyr::mutate(added[seq_len(7)], dplyr::across(dplyr::everything(), as.character))
+    )
+  }
   x |>
     dplyr::transmute(
       Drug.Name = trimws(as.character(.data$Drug.Name)),
@@ -333,6 +346,24 @@ drug_target <- bind_rows(
 ) |>
   rename(Molecule = .data$Drug.Name) |>
   left_join(target_model_files, by = c("Species", "Target.Name"))
+
+# A PKML supplied by the user for an added antibody (mcp add_molecule) takes
+# precedence over the target mapping above, so a new target needs no code edit.
+user_model_map_file <- file.path(MODEL_DIR, "User_PKML", "model_map.csv")
+if (file.exists(user_model_map_file)) {
+  user_model_map <- utils::read.csv(
+    user_model_map_file, stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM"
+  ) |>
+    transmute(
+      Species = trimws(.data$Species),
+      Molecule = trimws(.data$Molecule),
+      UserModelFile = trimws(.data$ModelFile)
+    )
+  drug_target <- drug_target |>
+    left_join(user_model_map, by = c("Species", "Molecule")) |>
+    mutate(ModelFile = coalesce(.data$UserModelFile, .data$ModelFile)) |>
+    select(-"UserModelFile")
+}
 
 scenarios <- scenario_source |>
   left_join(

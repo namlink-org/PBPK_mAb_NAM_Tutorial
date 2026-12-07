@@ -1002,6 +1002,322 @@ def get_molecule_info(molecule: Optional[str] = None) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Tools: add_molecule / list_added_molecules / remove_molecule
+# ---------------------------------------------------------------------------
+# An added antibody is stored beside the published inputs, never inside them,
+# except its observed rows, which are appended to the species data CSV (the
+# Stage 1, 3 and 4 scripts read observed data only from there):
+#   01_Models/User_PKML/<Species>/<Molecule>.pkml   the PKML supplied by the user
+#   01_Models/User_PKML/model_map.csv               Species, Molecule, ModelFile
+#   00_Data/<Species>/Parameters*_added.csv         the six a priori parameters
+# Stage 1 reads model_map.csv before the target mapping, so the target can be new.
+
+_SPECIES = ("Monkey", "Human")
+_DATA_CSV = {"Monkey": "00_Data/Monkey/mAb_data.csv", "Human": "00_Data/Human/mAb_data_human.csv"}
+_PARAM_ADDED_CSV = {"Monkey": "00_Data/Monkey/Parameters_added.csv",
+                    "Human": "00_Data/Human/Parameters_human_added.csv"}
+_USER_PKML_DIR = "01_Models/User_PKML"
+_MODEL_MAP = _USER_PKML_DIR + "/model_map.csv"
+_PARAM_UNITS = {
+    "Kd (FcRn) in endosomal space": "umol/l",
+    "Kd": "umol/l",
+    "koff": "1/min",
+    "kint": "1/h",
+    "kdeg": "1/h",
+    "Reference concentration": "nmol/l",
+}
+# ASCII only: R reads these files in the container's C locale.
+_PARAM_HEADER = ["Drug.Name", "Target.Name", "Parameter.Name", "Value", "Unit", "Source", "Method"]
+_DATA_SPECIES_LABEL = {"Monkey": "NHP", "Human": "Human"}
+# Every PKML in this workflow must contain these entities; ModelParameters.xlsx sets them.
+_PKML_REQUIRED = ("mAb-Target-InVitro", "Complex Internalization", "Target degradation",
+                  "IV_Bolus", "PeripheralVenousBlood")
+
+
+def _csv_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    if not path.is_file():
+        return [], []
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        return list(reader.fieldnames or []), list(reader)
+
+
+def _write_rows(path: Path, header: list[str], rows: list[dict[str, str]], bom: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", newline="", encoding="utf-8-sig" if bom else "utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=header, quoting=csv.QUOTE_ALL, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, path)
+
+
+def _rewrite_data_csv(path: Path, drop_molecule: str, add_rows: list[dict[str, str]] = ()) -> None:
+    """Edit an observed-data CSV line by line, so untouched rows keep their exact bytes."""
+    raw = path.read_bytes()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw[3:].decode("utf-8") if bom else raw.decode("utf-8")
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = [ln for ln in text.split(eol) if ln != ""]
+    header = next(csv.reader([lines[0]]))
+    mol = header.index("Molecule")
+    kept = [lines[0]] + [ln for ln in lines[1:]
+                         if next(csv.reader([ln]))[mol].strip() != drop_molecule]
+
+    def cell(v: str) -> str:
+        v = "" if v is None else str(v)
+        return v if _to_float(v) is not None else '"' + v.replace('"', '""') + '"'
+
+    kept += [",".join(cell(r.get(c, "")) for c in header) for r in add_rows]
+    out = (eol.join(kept) + eol).encode("utf-8")
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes((b"\xef\xbb\xbf" if bom else b"") + out)
+    os.replace(tmp, path)
+
+
+def _published_molecules() -> set[str]:
+    names = set(_MOLECULES)
+    for species in _SPECIES:
+        _, rows = _csv_rows(REPO_ROOT / _DATA_CSV[species])
+        names |= {r.get("Molecule", "").strip() for r in rows}
+    return names - set(_added_molecules())
+
+
+def _added_molecules() -> dict[str, dict[str, Any]]:
+    _, rows = _csv_rows(REPO_ROOT / _MODEL_MAP)
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        entry = out.setdefault(r["Molecule"], {"species": [], "model_files": {}})
+        entry["species"].append(r["Species"])
+        entry["model_files"][r["Species"]] = r["ModelFile"]
+    return out
+
+
+def _route_ok(species: str, route: str) -> bool:
+    r = re.sub(r"\s+", " ", route.strip().lower())
+    if not r.startswith("iv"):
+        return True  # non-IV rows are ignored by the workflow
+    if species == "Monkey":
+        return True
+    return bool(re.search(r"30\s*min|1\s*hr|1\s*hour|2\s*hr|2\s*hour", r))
+
+
+@mcp.tool()
+def add_molecule(
+    molecule: str,
+    species: str,
+    target: str,
+    pkml_path: str,
+    observed_data_csv: str,
+    kd_fcrn_endosomal_umol_l: float,
+    kd_umol_l: float,
+    koff_per_min: float,
+    kint_per_h: float,
+    kdeg_per_h: float,
+    reference_concentration_nmol_l: float,
+    source: str = "User supplied",
+    replace: bool = False,
+) -> dict[str, Any]:
+    """
+    Add a new antibody to the a priori workflow (Stages 1, 2, 3 and 5) for one species.
+
+    The user supplies the PKML for the antibody's target, the six a priori
+    parameters and the observed concentration-time data. Call once per species.
+    Afterwards run run_docker_command("apriori"); the new antibody's predictions
+    and fold errors then appear in get_fold_errors(molecule=...). The published
+    eight antibodies and their comparison are unaffected.
+
+    Parameters
+    ----------
+    molecule          : New antibody name (letters, digits, '-', '_'). Must not be
+                        one of the published antibodies.
+    species           : "Monkey" or "Human".
+    target            : Target name (free text, e.g. "PD-1", "CD20").
+    pkml_path         : Path to the user's PKML for this target and species. It must
+                        be built like the repository PKMLs (same mAb, target and
+                        IV_Bolus entities); it is copied into 01_Models/User_PKML/.
+    observed_data_csv : Path to a CSV with the same columns as 00_Data/Monkey/mAb_data.csv
+                        and only this antibody's rows. Concentrations in ug/mL.
+                        Human IV routes must state the infusion duration
+                        (e.g. "IV 1hr Infusion", "IV 30 min Infusion").
+    kd_fcrn_endosomal_umol_l, kd_umol_l, koff_per_min, kint_per_h, kdeg_per_h,
+    reference_concentration_nmol_l : the six a priori parameters in these units.
+    source            : Where the parameter values come from (recorded with them).
+    replace           : True to overwrite an antibody added earlier for this species.
+    """
+    try:
+        species = _choice("species", species, _SPECIES)
+    except InvalidArgument as e:
+        return e.payload
+    molecule = str(molecule).strip()
+    target = str(target).strip()
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,59}", molecule):
+        return {"error": "molecule must start with a letter and use only letters, digits, '-' or '_'."}
+    if not target:
+        return {"error": "target is required."}
+    if molecule.lower() in {m.lower() for m in _published_molecules()}:
+        return {"error": f"{molecule!r} is a published antibody. Choose a new name."}
+    added = _added_molecules()
+    if species in added.get(molecule, {}).get("species", []) and not replace:
+        return {"error": f"{molecule} ({species}) was already added. Pass replace=true to overwrite it."}
+
+    # PKML ------------------------------------------------------------------
+    src = Path(pkml_path).expanduser()
+    if not src.is_file() or src.suffix.lower() != ".pkml":
+        return {"error": f"PKML not found or not a .pkml file: {pkml_path}"}
+    text = src.read_text(encoding="utf-8", errors="replace")
+    missing = [e for e in _PKML_REQUIRED if e not in text]
+    if missing:
+        return {"error": "The PKML is not built like the repository models; missing entities: "
+                         + ", ".join(missing)}
+
+    # Parameters ------------------------------------------------------------
+    values = {
+        "Kd (FcRn) in endosomal space": kd_fcrn_endosomal_umol_l,
+        "Kd": kd_umol_l,
+        "koff": koff_per_min,
+        "kint": kint_per_h,
+        "kdeg": kdeg_per_h,
+        "Reference concentration": reference_concentration_nmol_l,
+    }
+    for name, v in values.items():
+        if v is None or not (float(v) > 0):
+            return {"error": f"Parameter {name!r} must be a positive number."}
+
+    # Observed data -----------------------------------------------------------
+    obs_path = Path(observed_data_csv).expanduser()
+    if not obs_path.is_file():
+        return {"error": f"Observed data CSV not found: {observed_data_csv}"}
+    data_path = REPO_ROOT / _DATA_CSV[species]
+    header, existing = _csv_rows(data_path)
+    obs_header, obs_rows = _csv_rows(obs_path)
+    absent = [c for c in header if c not in obs_header]
+    if absent:
+        return {"error": "Observed data CSV is missing columns: " + ", ".join(absent),
+                "required_columns": header}
+    if not obs_rows:
+        return {"error": "Observed data CSV has no rows."}
+    problems = []
+    for i, r in enumerate(obs_rows, start=2):
+        if r["Molecule"].strip() != molecule:
+            problems.append(f"line {i}: Molecule is {r['Molecule']!r}, expected {molecule!r}")
+        if r["Measurement.unit"].strip() not in ("ug/mL", ""):
+            problems.append(f"line {i}: Measurement.unit must be ug/mL")
+        if not _route_ok(species, r["Route"]):
+            problems.append(f"line {i}: Route {r['Route']!r} does not state the infusion duration")
+        if _to_float(r["Dose"]) is None:
+            problems.append(f"line {i}: Dose is not a number")
+        if len(problems) >= 10:
+            break
+    if problems:
+        return {"error": "Observed data CSV failed validation.", "problems": problems}
+    if not any(r["Route"].strip().lower().startswith("iv") for r in obs_rows):
+        return {"error": "Observed data CSV has no IV rows; the workflow simulates IV dosing only."}
+    for r in obs_rows:
+        r["Species"] = _DATA_SPECIES_LABEL[species]
+        r["Molecule"] = molecule
+
+    # Write (only after every check has passed) -----------------------------
+    dest_rel = f"{_USER_PKML_DIR}/{species}/{molecule}.pkml"
+    dest = REPO_ROOT / dest_rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(src.read_bytes())
+
+    map_path = REPO_ROOT / _MODEL_MAP
+    _, map_rows = _csv_rows(map_path)
+    map_rows = [r for r in map_rows if not (r["Molecule"] == molecule and r["Species"] == species)]
+    map_rows.append({"Species": species, "Molecule": molecule,
+                     "ModelFile": f"User_PKML/{species}/{molecule}.pkml"})
+    _write_rows(map_path, ["Species", "Molecule", "ModelFile"], map_rows)
+
+    p_path = REPO_ROOT / _PARAM_ADDED_CSV[species]
+    _, p_rows = _csv_rows(p_path)
+    p_rows = [r for r in p_rows if r["Drug.Name"] != molecule]
+    p_rows += [{"Drug.Name": molecule, "Target.Name": target, "Parameter.Name": n,
+                "Value": repr(float(v)), "Unit": _PARAM_UNITS[n], "Source": source,
+                "Method": "User supplied"} for n, v in values.items()]
+    _write_rows(p_path, _PARAM_HEADER, p_rows, bom=True)
+
+    _rewrite_data_csv(data_path, molecule, obs_rows)
+
+    doses = sorted({_to_float(r["Dose"]) for r in obs_rows})
+    return {
+        "status": "ADDED",
+        "molecule": molecule,
+        "species": species,
+        "target": target,
+        "pkml": dest_rel,
+        "observed_rows": len(obs_rows),
+        "doses_mg_kg": doses,
+        "files_changed": [dest_rel, _MODEL_MAP, _PARAM_ADDED_CSV[species], _DATA_CSV[species]],
+        "next_step": "Run run_docker_command('apriori'), then get_fold_errors(molecule="
+                     f"'{molecule}'). The comparison still checks the eight published "
+                     "antibodies and lists this one separately.",
+    }
+
+
+@mcp.tool()
+def list_added_molecules() -> dict[str, Any]:
+    """List antibodies added with add_molecule, with their species, target and PKML."""
+    added = _added_molecules()
+    targets: dict[tuple[str, str], str] = {}
+    for species in _SPECIES:
+        _, rows = _csv_rows(REPO_ROOT / _PARAM_ADDED_CSV[species])
+        for r in rows:
+            targets[(r["Drug.Name"], species)] = r["Target.Name"]
+    return {
+        "molecules": [
+            {"molecule": m, "species": info["species"],
+             "targets": {s: targets.get((m, s)) for s in info["species"]},
+             "model_files": info["model_files"]}
+            for m, info in sorted(added.items())
+        ],
+        "count": len(added),
+    }
+
+
+@mcp.tool()
+def remove_molecule(molecule: str, species: Optional[str] = None) -> dict[str, Any]:
+    """
+    Remove an antibody added with add_molecule (both species unless species is given).
+    Published antibodies cannot be removed. Run 'apriori' again afterwards to
+    refresh the outputs.
+    """
+    added = _added_molecules()
+    name = next((m for m in added if m.lower() == str(molecule).strip().lower()), None)
+    if name is None:
+        return {"error": f"{molecule!r} was not added with add_molecule.",
+                "added_molecules": sorted(added)}
+    try:
+        chosen = (_choice("species", species, _SPECIES),) if species else tuple(added[name]["species"])
+    except InvalidArgument as e:
+        return e.payload
+    for s in chosen:
+        if s not in added[name]["species"]:
+            continue
+        (REPO_ROOT / _USER_PKML_DIR / s / f"{name}.pkml").unlink(missing_ok=True)
+        p_path = REPO_ROOT / _PARAM_ADDED_CSV[s]
+        h, rows = _csv_rows(p_path)
+        rest = [r for r in rows if r["Drug.Name"] != name]
+        if rest:
+            _write_rows(p_path, h or _PARAM_HEADER, rest, bom=True)
+        else:
+            p_path.unlink(missing_ok=True)
+        _rewrite_data_csv(REPO_ROOT / _DATA_CSV[s], name)
+    map_path = REPO_ROOT / _MODEL_MAP
+    _, rows = _csv_rows(map_path)
+    rest = [r for r in rows if not (r["Molecule"] == name and r["Species"] in chosen)]
+    if rest:
+        _write_rows(map_path, ["Species", "Molecule", "ModelFile"], rest)
+    else:
+        map_path.unlink(missing_ok=True)
+    for d in sorted((REPO_ROOT / _USER_PKML_DIR).glob("**/"), reverse=True):
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()  # leave no empty folders behind
+    return {"status": "REMOVED", "molecule": name, "species": list(chosen)}
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 

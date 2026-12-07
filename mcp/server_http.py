@@ -413,6 +413,46 @@ def get_molecule_info(body: Optional[MoleculeInfoRequest] = None):
     return _rest(core.get_molecule_info((body or MoleculeInfoRequest()).molecule))
 
 
+class AddMoleculeRequest(BaseModel):
+    molecule: str = Field(examples=["MyAntiPD1"], description="New antibody name (letters, digits, '-', '_').")
+    species: Literal["Monkey", "Human"]
+    target: str = Field(examples=["PD-1"], description="Target name; may be a target not in the tutorial.")
+    pkml_path: str = Field(description="Path to your PKML for this target and species.")
+    observed_data_csv: str = Field(description="Path to a CSV with the columns of 00_Data/Monkey/mAb_data.csv "
+                                               "and only this antibody's rows (ug/mL).")
+    kd_fcrn_endosomal_umol_l: float
+    kd_umol_l: float
+    koff_per_min: float
+    kint_per_h: float
+    kdeg_per_h: float
+    reference_concentration_nmol_l: float
+    source: str = "User supplied"
+    replace: bool = False
+
+
+class RemoveMoleculeRequest(BaseModel):
+    molecule: str
+    species: Optional[Literal["Monkey", "Human"]] = None
+
+
+@app.post("/api/add-molecule", summary="Add a new antibody", tags=["New antibodies"])
+def add_molecule(body: AddMoleculeRequest):
+    """Add a new antibody from your own PKML, parameters and observed data. Then run `apriori`."""
+    return _rest(core.add_molecule(**body.model_dump()))
+
+
+@app.post("/api/added-molecules", summary="List added antibodies", tags=["New antibodies"])
+def list_added_molecules():
+    """Antibodies added with add-molecule."""
+    return core.list_added_molecules()
+
+
+@app.post("/api/remove-molecule", summary="Remove an added antibody", tags=["New antibodies"])
+def remove_molecule(body: RemoveMoleculeRequest):
+    """Remove an antibody added with add-molecule. Published antibodies cannot be removed."""
+    return _rest(core.remove_molecule(body.molecule, body.species))
+
+
 @app.post("/api/run-pipeline", summary="Run pipeline command", tags=["Pipeline"])
 def run_pipeline(body: RunPipelineRequest):
     """
@@ -491,6 +531,31 @@ def _t_query_study_design(molecule: str, design: Optional[str] = None, n_per_gro
            description="Target, IgG subclass, species and pipeline notes for the 8 reference mAbs. Omit molecule for all 8.")
 def _t_get_molecule_info(molecule: Optional[str] = None) -> dict[str, Any]:
     return core.get_molecule_info(molecule)
+
+
+@_mcp.tool(name="add_molecule",
+           description="Add a new antibody for one species (Monkey|Human) from a user-supplied PKML, the six "
+                       "a priori parameters and an observed-data CSV (same columns as mAb_data.csv). The target "
+                       "may be new. Then run run_docker_command('apriori') and get_fold_errors(molecule=...).")
+def _t_add_molecule(molecule: str, species: str, target: str, pkml_path: str, observed_data_csv: str,
+                    kd_fcrn_endosomal_umol_l: float, kd_umol_l: float, koff_per_min: float,
+                    kint_per_h: float, kdeg_per_h: float, reference_concentration_nmol_l: float,
+                    source: str = "User supplied", replace: bool = False) -> dict[str, Any]:
+    return core.add_molecule(molecule, species, target, pkml_path, observed_data_csv,
+                             kd_fcrn_endosomal_umol_l, kd_umol_l, koff_per_min, kint_per_h,
+                             kdeg_per_h, reference_concentration_nmol_l, source, replace)
+
+
+@_mcp.tool(name="list_added_molecules",
+           description="List antibodies added with add_molecule, with species, target and PKML.")
+def _t_list_added_molecules() -> dict[str, Any]:
+    return core.list_added_molecules()
+
+
+@_mcp.tool(name="remove_molecule",
+           description="Remove an antibody added with add_molecule (both species unless species is given).")
+def _t_remove_molecule(molecule: str, species: Optional[str] = None) -> dict[str, Any]:
+    return core.remove_molecule(molecule, species)
 
 
 @_mcp.tool(name="run_docker_command",

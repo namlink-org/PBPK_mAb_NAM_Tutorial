@@ -8,7 +8,7 @@ workflow programmatically:
 | **HTTP + Swagger UI** | `server_http.py` | Browser interface at `localhost:8000/docs` + REST API + MCP over HTTP |
 | **stdio MCP** | `server.py` | Lightweight MCP server launched by the AI client itself |
 
-Both expose the same 7 tools and read the same repository data.
+Both expose the same 10 tools and read the same repository data.
 
 Unlike `.claude/skills/pbpk-apriori/SKILL.md`, which provides written instructions the assistant
 reads and follows, the MCP server exposes **executable tools**: the assistant calls them
@@ -88,6 +88,30 @@ pip install -r mcp/requirements.txt
 | `get_accuracy_summary` | Within-2-fold counts by species and endpoint |
 | `query_study_design` | Filter pre-computed study-design results by molecule, design, and dose |
 | `get_molecule_info` | Pharmacological and repository details for the 8 reference mAbs |
+| `add_molecule` | Add a new mAb from your own PKML, its six a priori parameters and observed data |
+| `list_added_molecules` | List the mAbs added with `add_molecule` |
+| `remove_molecule` | Remove a mAb added with `add_molecule` |
+
+### Adding a new antibody
+
+`add_molecule` runs the a priori workflow (Stages 1, 2, 3 and 5) for an antibody
+that is not in the tutorial, provided you supply the PKML for its target. Call it
+once per species with:
+
+- `pkml_path`: your PKML, built like the repository models (same `mAb`, target and
+  `IV_Bolus` entities). The target can be one the tutorial does not cover.
+- `observed_data_csv`: your concentration-time data, with the columns of
+  `00_Data/Monkey/mAb_data.csv`, concentrations in ug/mL. Human IV routes must state
+  the infusion duration (for example `IV 1hr Infusion`).
+- the six a priori parameters: FcRn Kd in the endosome (umol/L), Kd (umol/L),
+  koff (1/min), kint (1/h), kdeg (1/h) and the reference target concentration (nmol/L).
+
+Then run `run_docker_command("apriori")` and read the results with
+`get_fold_errors(molecule=...)`. The published workbooks are not changed: the PKML is
+copied to `01_Models/User_PKML/`, the parameters go to `Parameters*_added.csv`, and the
+observed rows are appended to the species data CSV. The comparison still checks the
+eight published mAbs and lists the added one separately. `remove_molecule` undoes all
+of this. Every value you supply remains your scientific responsibility.
 
 ### Tool behaviour
 

@@ -48,7 +48,8 @@ import server as core  # noqa: E402
 import server_http  # noqa: E402
 
 EXPECTED_TOOLS = {"check_prerequisites", "get_pipeline_status", "get_fold_errors", "get_accuracy_summary",
-                  "query_study_design", "get_molecule_info", "run_docker_command"}
+                  "query_study_design", "get_molecule_info", "run_docker_command",
+                  "add_molecule", "list_added_molecules", "remove_molecule"}
 FAILURES = 0
 
 
@@ -171,7 +172,7 @@ def main():
     print("-- MCP SDK client: OAuth login, negotiation, tool calls --")
     init, tools, res, bad, low = asyncio.run(sdk_client_session())
     check(bool(init.instructions), "server instructions reach the client")
-    check({t.name for t in tools.tools} == EXPECTED_TOOLS, "all 7 tools listed under the stdio names")
+    check({t.name for t in tools.tools} == EXPECTED_TOOLS, "all 10 tools listed under the stdio names")
     overall = payload(res)["overall"]
     check((overall["n_evaluated"], overall["n_within_2fold"]) == (109, 96), "get_accuracy_summary returns 96 of 109")
     check("allowed_values" in payload(bad), "unknown species returns the allowed values, not an empty table")
