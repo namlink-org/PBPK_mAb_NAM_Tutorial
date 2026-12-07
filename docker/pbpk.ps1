@@ -32,5 +32,7 @@ if ($Command -eq "build" -or -not $haveImage) {
     if ($Command -eq "build") { exit 0 }
 }
 
-docker run --rm -v "${repo}:/work" $image $Command
+# Run the repository's pipeline script, not the copy baked into the image, so an
+# image built before a script update still runs the current version.
+docker run --rm -v "${repo}:/work" --entrypoint bash $image /work/docker/run_pipeline.sh $Command
 exit $LASTEXITCODE

@@ -34,5 +34,7 @@ if ! have_image || [ "$cmd" = "build" ]; then
     [ "$cmd" = "build" ] && exit 0
 fi
 
-docker run --rm --platform linux/amd64 -v "$repo:/work" "$image" "$cmd"
+# Run the repository's pipeline script, not the copy baked into the image, so an
+# image built before a script update still runs the current version.
+docker run --rm --platform linux/amd64 -v "$repo:/work" --entrypoint bash "$image" /work/docker/run_pipeline.sh "$cmd"
 exit $?

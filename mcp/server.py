@@ -1049,7 +1049,10 @@ def _write_rows(path: Path, header: list[str], rows: list[dict[str, str]], bom: 
         w = csv.DictWriter(fh, fieldnames=header, quoting=csv.QUOTE_ALL, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _rewrite_data_csv(path: Path, drop_molecule: str, add_rows: list[dict[str, str]] = ()) -> None:
@@ -1072,7 +1075,16 @@ def _rewrite_data_csv(path: Path, drop_molecule: str, add_rows: list[dict[str, s
     out = (eol.join(kept) + eol).encode("utf-8")
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes((b"\xef\xbb\xbf" if bom else b"") + out)
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _file_error(exc: OSError) -> dict[str, Any]:
+    name = Path(exc.filename).name if getattr(exc, "filename", None) else "a file"
+    return {"error": f"Could not access {name}: {exc.strerror or exc}. Close it if it is open "
+                     "in Excel or another program and try again. Nothing was changed."}
 
 
 def _published_molecules() -> set[str]:
@@ -1102,8 +1114,7 @@ def _route_ok(species: str, route: str) -> bool:
     return bool(re.search(r"30\s*min|1\s*hr|1\s*hour|2\s*hr|2\s*hour", r))
 
 
-@mcp.tool()
-def add_molecule(
+def _add_molecule_impl(
     molecule: str,
     species: str,
     target: str,
@@ -1218,27 +1229,43 @@ def add_molecule(
         r["Molecule"] = molecule
 
     # Write (only after every check has passed) -----------------------------
+    # The data CSV goes first: it is the file most likely to be locked (open in
+    # Excel). If any write fails, every file is put back as it was.
     dest_rel = f"{_USER_PKML_DIR}/{species}/{molecule}.pkml"
     dest = REPO_ROOT / dest_rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(src.read_bytes())
-
     map_path = REPO_ROOT / _MODEL_MAP
-    _, map_rows = _csv_rows(map_path)
-    map_rows = [r for r in map_rows if not (r["Molecule"] == molecule and r["Species"] == species)]
-    map_rows.append({"Species": species, "Molecule": molecule,
-                     "ModelFile": f"User_PKML/{species}/{molecule}.pkml"})
-    _write_rows(map_path, ["Species", "Molecule", "ModelFile"], map_rows)
-
     p_path = REPO_ROOT / _PARAM_ADDED_CSV[species]
-    _, p_rows = _csv_rows(p_path)
-    p_rows = [r for r in p_rows if r["Drug.Name"] != molecule]
-    p_rows += [{"Drug.Name": molecule, "Target.Name": target, "Parameter.Name": n,
-                "Value": repr(float(v)), "Unit": _PARAM_UNITS[n], "Source": source,
-                "Method": "User supplied"} for n, v in values.items()]
-    _write_rows(p_path, _PARAM_HEADER, p_rows, bom=True)
+    touched = [data_path, dest, map_path, p_path]
+    snapshot = {f: (f.read_bytes() if f.is_file() else None) for f in touched}
+    try:
+        _rewrite_data_csv(data_path, molecule, obs_rows)
 
-    _rewrite_data_csv(data_path, molecule, obs_rows)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+
+        _, map_rows = _csv_rows(map_path)
+        map_rows = [r for r in map_rows if not (r["Molecule"] == molecule and r["Species"] == species)]
+        map_rows.append({"Species": species, "Molecule": molecule,
+                         "ModelFile": f"User_PKML/{species}/{molecule}.pkml"})
+        _write_rows(map_path, ["Species", "Molecule", "ModelFile"], map_rows)
+
+        _, p_rows = _csv_rows(p_path)
+        p_rows = [r for r in p_rows if r["Drug.Name"] != molecule]
+        p_rows += [{"Drug.Name": molecule, "Target.Name": target, "Parameter.Name": n,
+                    "Value": repr(float(v)), "Unit": _PARAM_UNITS[n], "Source": source,
+                    "Method": "User supplied"} for n, v in values.items()]
+        _write_rows(p_path, _PARAM_HEADER, p_rows, bom=True)
+    except OSError as exc:
+        for f, content in snapshot.items():
+            try:
+                if content is None:
+                    f.unlink(missing_ok=True)
+                else:
+                    f.write_bytes(content)
+            except OSError:
+                pass
+        return {"error": f"Could not write {Path(exc.filename or '').name or 'a file'}: {exc.strerror}. "
+                         "Close it if it is open in Excel and try again. Nothing was changed."}
 
     doses = sorted({_to_float(r["Dose"]) for r in obs_rows})
     return {
@@ -1276,8 +1303,7 @@ def list_added_molecules() -> dict[str, Any]:
     }
 
 
-@mcp.tool()
-def remove_molecule(molecule: str, species: Optional[str] = None) -> dict[str, Any]:
+def _remove_molecule_impl(molecule: str, species: Optional[str] = None) -> dict[str, Any]:
     """
     Remove an antibody added with add_molecule (both species unless species is given).
     Published antibodies cannot be removed. Run 'apriori' again afterwards to
@@ -1292,6 +1318,14 @@ def remove_molecule(molecule: str, species: Optional[str] = None) -> dict[str, A
         chosen = (_choice("species", species, _SPECIES),) if species else tuple(added[name]["species"])
     except InvalidArgument as e:
         return e.payload
+    for s in chosen:  # fail before changing anything if a data CSV is locked
+        d_path = REPO_ROOT / _DATA_CSV[s]
+        try:
+            with open(d_path, "r+b"):
+                pass
+        except OSError as exc:
+            return {"error": f"Could not open {d_path.name}: {exc.strerror}. "
+                             "Close it if it is open in Excel and try again. Nothing was changed."}
     for s in chosen:
         if s not in added[name]["species"]:
             continue
@@ -1315,6 +1349,68 @@ def remove_molecule(molecule: str, species: Optional[str] = None) -> dict[str, A
         if d.is_dir() and not any(d.iterdir()):
             d.rmdir()  # leave no empty folders behind
     return {"status": "REMOVED", "molecule": name, "species": list(chosen)}
+
+
+@mcp.tool()
+def add_molecule(
+    molecule: str,
+    species: str,
+    target: str,
+    pkml_path: str,
+    observed_data_csv: str,
+    kd_fcrn_endosomal_umol_l: float,
+    kd_umol_l: float,
+    koff_per_min: float,
+    kint_per_h: float,
+    kdeg_per_h: float,
+    reference_concentration_nmol_l: float,
+    source: str = "User supplied",
+    replace: bool = False,
+) -> dict[str, Any]:
+    """
+    Add a new antibody to the a priori workflow (Stages 1, 2, 3 and 5) for one species.
+
+    The user supplies the PKML for the antibody's target, the six a priori
+    parameters and the observed concentration-time data. Call once per species.
+    Afterwards run run_docker_command("apriori"); the new antibody's predictions
+    and fold errors then appear in get_fold_errors(molecule=...). The published
+    eight antibodies and their comparison are unaffected.
+
+    Parameters
+    ----------
+    molecule          : New antibody name (letters, digits, '-', '_'). Must not be
+                        one of the published antibodies.
+    species           : "Monkey" or "Human".
+    target            : Target name (free text, e.g. "PD-1", "CD20").
+    pkml_path         : Path to the user's PKML for this target and species. It must
+                        be built like the repository PKMLs (same mAb, target and
+                        IV_Bolus entities); it is copied into 01_Models/User_PKML/.
+    observed_data_csv : Path to a CSV with the same columns as 00_Data/Monkey/mAb_data.csv
+                        and only this antibody's rows. Concentrations in ug/mL.
+                        Human IV routes must state the infusion duration
+                        (e.g. "IV 1hr Infusion", "IV 30 min Infusion").
+    kd_fcrn_endosomal_umol_l, kd_umol_l, koff_per_min, kint_per_h, kdeg_per_h,
+    reference_concentration_nmol_l : the six a priori parameters in these units.
+    source            : Where the parameter values come from (recorded with them).
+    replace           : True to overwrite an antibody added earlier for this species.
+    """
+    try:
+        return _add_molecule_impl(molecule, species, target, pkml_path, observed_data_csv, kd_fcrn_endosomal_umol_l, kd_umol_l, koff_per_min, kint_per_h, kdeg_per_h, reference_concentration_nmol_l, source, replace)
+    except OSError as exc:
+        return _file_error(exc)
+
+
+@mcp.tool()
+def remove_molecule(molecule: str, species: Optional[str] = None) -> dict[str, Any]:
+    """
+    Remove an antibody added with add_molecule (both species unless species is given).
+    Published antibodies cannot be removed. Run 'apriori' again afterwards to
+    refresh the outputs.
+    """
+    try:
+        return _remove_molecule_impl(molecule, species)
+    except OSError as exc:
+        return _file_error(exc)
 
 
 # ---------------------------------------------------------------------------
